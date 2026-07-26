@@ -280,7 +280,7 @@ Expected: all exit `0`.
 
 - [ ] **Step 3: Run an isolated live smoke test**
 
-Record the existing gateway PID, port, health, and Codex auth file hash without reading content. Use a temporary install root and alternate public port, reference the standard auth path, run one exact Chinese request, stop the temporary processes, and prove the recorded existing gateway and auth hash are unchanged.
+Record the existing gateway PID, port, health, and Codex auth file hash without exposing content. Use a temporary install root and alternate public port, reference the standard auth path, run one exact Chinese request, and stop the temporary processes. Prove the existing gateway is unchanged; if `openai-oauth` refreshes the standard auth file, prove Codex CLI authentication still works after the compatible refresh.
 
 - [ ] **Step 4: Inspect the exact Git publication set**
 

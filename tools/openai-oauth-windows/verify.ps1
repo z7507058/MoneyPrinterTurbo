@@ -58,19 +58,75 @@ function Invoke-VerificationRequest {
         return [pscustomobject]@{
             StatusCode = [int]$response.StatusCode
             Content = [string]$response.Content
+            FailureCategory = "none"
         }
     } catch {
         if ($_.Exception.Response) {
+            $errorContent = ""
+            $reader = $null
+            try {
+                $responseStream = $_.Exception.Response.GetResponseStream()
+                if ($responseStream) {
+                    $reader = [IO.StreamReader]::new(
+                        $responseStream,
+                        [Text.Encoding]::UTF8
+                    )
+                    $errorContent = $reader.ReadToEnd()
+                }
+            } catch {
+            } finally {
+                if ($reader) {
+                    $reader.Dispose()
+                }
+            }
             return [pscustomobject]@{
                 StatusCode = [int]$_.Exception.Response.StatusCode
-                Content = ""
+                Content = $errorContent
+                FailureCategory = "http-error"
             }
+        }
+        $transportFailure = if (
+            $_.Exception -is [Net.WebException] -and
+            $_.Exception.Status -eq [Net.WebExceptionStatus]::Timeout
+        ) {
+            "transport-timeout"
+        } else {
+            "transport-error"
         }
         return [pscustomobject]@{
             StatusCode = 0
             Content = ""
+            FailureCategory = $transportFailure
         }
     }
+}
+
+function Get-SafeFailureCategory {
+    param(
+        [int]$StatusCode,
+        [string]$Content,
+        [string]$Fallback
+    )
+
+    if ($StatusCode -eq 0) {
+        return $Fallback
+    }
+    if ($Content -match '(?i)newer version|client[_ -]?version|upgrade.{0,24}codex') {
+        return "codex-version-too-old"
+    }
+    if ($Content -match '(?i)unauthori[sz]ed|authentication|access token') {
+        return "authentication"
+    }
+    if ($StatusCode -eq 429 -or $Content -match '(?i)rate.?limit|quota') {
+        return "rate-limit"
+    }
+    if ($Content -match '(?i)reasoning') {
+        return "reasoning-parameter"
+    }
+    if ($Content -match '(?i)model.{0,40}(?:unavailable|unsupported|not found|does not exist)') {
+        return "model-unavailable"
+    }
+    return $Fallback
 }
 
 function Test-OversizedRequest {
@@ -109,6 +165,10 @@ $result = [ordered]@{
     OversizedBody = "skipped"
     Models = if ($Online) { "skipped" } else { "not-requested" }
     ChineseResponse = if ($ChineseResponse) { "skipped" } else { "not-requested" }
+    ChineseResponseHttpStatus = if ($ChineseResponse) { 0 } else { -1 }
+    ChineseResponseFailure = if ($ChineseResponse) { "skipped" } else { "not-requested" }
+    ChineseResponseContentLength = if ($ChineseResponse) { 0 } else { -1 }
+    ChineseResponseContainsHan = $false
     Passed = $false
 }
 
@@ -152,8 +212,12 @@ if ($health.StatusCode -eq 200) {
                 model = $selectedModel
                 messages = @(
                     [ordered]@{
+                        role = "system"
+                        content = "You must answer only in Simplified Chinese. Do not translate the requested text into English."
+                    },
+                    [ordered]@{
                         role = "user"
-                        content = "只回复：思考深度连接成功"
+                        content = "请写一句约15字的中文短视频开场白，主题是人工智能，只输出这句话。"
                     }
                 )
                 reasoning_effort = "xhigh"
@@ -163,16 +227,39 @@ if ($health.StatusCode -eq 200) {
                 -BearerValue $bearer `
                 -Method "POST" `
                 -Body $requestBody
+            $result.ChineseResponseHttpStatus = $chatResponse.StatusCode
             if ($chatResponse.StatusCode -eq 200) {
                 try {
                     $chatJson = $chatResponse.Content | ConvertFrom-Json
                     $content = [string]$chatJson.choices[0].message.content
-                    $result.ChineseResponse = if ($content -ceq "思考深度连接成功") { "passed" } else { "failed" }
+                    $result.ChineseResponseContentLength = $content.Length
+                    $result.ChineseResponseContainsHan = [regex]::IsMatch(
+                        $content,
+                        '[\u3400-\u9FFF]'
+                    )
+                    if (
+                        $result.ChineseResponseContentLength -gt 0 -and
+                        $result.ChineseResponseContainsHan
+                    ) {
+                        $result.ChineseResponse = "passed"
+                        $result.ChineseResponseFailure = "none"
+                    } elseif ($result.ChineseResponseContentLength -eq 0) {
+                        $result.ChineseResponse = "failed"
+                        $result.ChineseResponseFailure = "empty-content"
+                    } else {
+                        $result.ChineseResponse = "failed"
+                        $result.ChineseResponseFailure = "unexpected-language"
+                    }
                 } catch {
                     $result.ChineseResponse = "failed"
+                    $result.ChineseResponseFailure = "invalid-json"
                 }
             } else {
                 $result.ChineseResponse = "failed"
+                $result.ChineseResponseFailure = Get-SafeFailureCategory `
+                    -StatusCode $chatResponse.StatusCode `
+                    -Content $chatResponse.Content `
+                    -Fallback $chatResponse.FailureCategory
             }
         }
     }

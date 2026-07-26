@@ -108,10 +108,14 @@ if (-not (Test-Path -LiteralPath $authPath -PathType Leaf)) {
 }
 
 $nodeExecutable = Resolve-NodeExecutable -Root $resolvedInstallRoot
-$cliPath = Join-Path $resolvedInstallRoot "node_modules\openai-oauth\dist\cli.js"
+$openaiOAuthModulePath = Join-Path $resolvedInstallRoot "node_modules\openai-oauth\dist\index.js"
+$innerLauncherPath = Join-Path $toolRoot "inner.mjs"
 $gatewayPath = Join-Path $toolRoot "gateway.mjs"
-if (-not (Test-Path -LiteralPath $cliPath -PathType Leaf)) {
+if (-not (Test-Path -LiteralPath $openaiOAuthModulePath -PathType Leaf)) {
     throw "openai-oauth was not found. Run setup.ps1 first."
+}
+if (-not (Test-Path -LiteralPath $innerLauncherPath -PathType Leaf)) {
+    throw "Inner openai-oauth launcher was not found."
 }
 if (-not (Test-Path -LiteralPath $gatewayPath -PathType Leaf)) {
     throw "Protected gateway script was not found."
@@ -120,20 +124,30 @@ if (-not (Test-Path -LiteralPath $gatewayPath -PathType Leaf)) {
 $innerProcess = $null
 $outerProcess = $null
 try {
+    $runtimeStateRoot = Join-Path $runRoot "openai-oauth-runtime"
+    New-Item -ItemType Directory -Path $runtimeStateRoot -Force | Out-Null
     $innerArguments = @(
-        (Quote-ProcessArgument -Value $cliPath),
+        (Quote-ProcessArgument -Value $innerLauncherPath),
+        "--install-root", (Quote-ProcessArgument -Value $resolvedInstallRoot),
         "--host", "127.0.0.1",
         "--port", [string]$innerPort,
-        "--oauth-file", (Quote-ProcessArgument -Value $authPath)
+        "--auth-file", (Quote-ProcessArgument -Value $authPath),
+        "--codex-version", "0.144.1"
     )
-    $innerProcess = Start-Process `
-        -FilePath $nodeExecutable `
-        -ArgumentList $innerArguments `
-        -WorkingDirectory $resolvedInstallRoot `
-        -RedirectStandardOutput (Join-Path $logsRoot "inner.stdout.log") `
-        -RedirectStandardError (Join-Path $logsRoot "inner.stderr.log") `
-        -WindowStyle Hidden `
-        -PassThru
+    $previousRuntimeStateRoot = $env:OPENAI_OAUTH_INTERNAL_RUNTIME_DIR
+    $env:OPENAI_OAUTH_INTERNAL_RUNTIME_DIR = $runtimeStateRoot
+    try {
+        $innerProcess = Start-Process `
+            -FilePath $nodeExecutable `
+            -ArgumentList $innerArguments `
+            -WorkingDirectory $resolvedInstallRoot `
+            -RedirectStandardOutput (Join-Path $logsRoot "inner.stdout.log") `
+            -RedirectStandardError (Join-Path $logsRoot "inner.stderr.log") `
+            -WindowStyle Hidden `
+            -PassThru
+    } finally {
+        $env:OPENAI_OAUTH_INTERNAL_RUNTIME_DIR = $previousRuntimeStateRoot
+    }
     [IO.File]::WriteAllText($innerPidPath, [string]$innerProcess.Id, [Text.Encoding]::ASCII)
 
     if (-not (Wait-Endpoint -Uri "http://127.0.0.1:$innerPort/health" -Process $innerProcess)) {

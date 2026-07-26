@@ -9,6 +9,7 @@ $loginScript = Join-Path $ToolRoot "login.ps1"
 $configureScript = Join-Path $ToolRoot "configure-moneyprinter.ps1"
 $packageManifest = Join-Path $ToolRoot "package.json"
 $gatewayScript = Join-Path $ToolRoot "gateway.mjs"
+$innerScript = Join-Path $ToolRoot "inner.mjs"
 $startScript = Join-Path $ToolRoot "start.ps1"
 $stopScript = Join-Path $ToolRoot "stop.ps1"
 $statusScript = Join-Path $ToolRoot "status.ps1"
@@ -23,7 +24,7 @@ foreach ($requiredFile in @($setupScript, $loginScript, $configureScript, $packa
         throw "$([IO.Path]::GetFileName($requiredFile)) is missing"
     }
 }
-foreach ($requiredFile in @($gatewayScript, $startScript, $stopScript, $statusScript)) {
+foreach ($requiredFile in @($gatewayScript, $innerScript, $startScript, $stopScript, $statusScript)) {
     if (-not (Test-Path -LiteralPath $requiredFile)) {
         throw "$([IO.Path]::GetFileName($requiredFile)) is missing"
     }
@@ -351,7 +352,7 @@ try {
 
     $installedPackageRoot = Join-Path $installRoot "node_modules\openai-oauth"
     New-Item -ItemType Directory -Path $installedPackageRoot -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $installedPackageRoot "package.json") -Encoding UTF8 -Value '{"name":"openai-oauth","version":"2.0.0"}'
+    Set-Content -LiteralPath (Join-Path $installedPackageRoot "package.json") -Encoding UTF8 -Value '{"name":"openai-oauth","version":"2.0.0","type":"module"}'
 
     $occupiedPortCase = New-OccupiedPortCase
     $setupArguments = @(
@@ -436,7 +437,7 @@ const server = http.createServer((request, response) => {
     }
     if (request.url === "/v1/chat/completions") {
       response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      response.end('{"choices":[{"message":{"content":"思考深度连接成功"}}]}');
+      response.end('{"choices":[{"message":{"content":"\\n思考深度连接成功\\n"}}]}');
       return;
     }
     response.writeHead(200, { "content-type": "application/json" });
@@ -512,6 +513,10 @@ server.listen(port, "127.0.0.1");
     foreach ($propertyName in @("Health", "MissingBearer", "WrongBearer", "UntrustedOrigin", "OversizedBody", "Models", "ChineseResponse")) {
         Assert-Equal -Actual $verifyJson.$propertyName -Expected "passed" -Message "Verification result '$propertyName' should pass"
     }
+    Assert-Equal -Actual $verifyJson.ChineseResponseHttpStatus -Expected 200 -Message "Successful Chinese verification should report HTTP 200"
+    Assert-Equal -Actual $verifyJson.ChineseResponseFailure -Expected "none" -Message "Successful Chinese verification should not report a failure category"
+    Assert-True -Condition ([int]$verifyJson.ChineseResponseContentLength -gt 0) -Message "Successful Chinese verification should report non-empty content"
+    Assert-True -Condition ([bool]$verifyJson.ChineseResponseContainsHan) -Message "Successful Chinese verification should report Chinese content"
     Assert-True -Condition ([bool]$verifyJson.Passed) -Message "Complete verification should report Passed"
 
     $failedVerifyRoot = Join-Path $setupRepo "failed verify"
@@ -541,17 +546,31 @@ server.listen(port, "127.0.0.1");
     $fakeInnerProcess = $null
 
     $lifecycleInstallRoot = $installRoot
-    $fakeCliRoot = Join-Path $lifecycleInstallRoot "node_modules\openai-oauth\dist"
-    New-Item -ItemType Directory -Path $fakeCliRoot -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $fakeCliRoot "cli.js") -Encoding UTF8 -Value @'
+    $fakeModuleRoot = Join-Path $lifecycleInstallRoot "node_modules\openai-oauth\dist"
+    New-Item -ItemType Directory -Path $fakeModuleRoot -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $fakeModuleRoot "index.js") -Encoding UTF8 -Value @'
 import http from "node:http";
-const portIndex = process.argv.indexOf("--port");
-const port = Number(process.argv[portIndex + 1]);
-const server = http.createServer((_request, response) => {
-  response.writeHead(200, { "content-type": "application/json" });
-  response.end('{"ok":true}');
-});
-server.listen(port, "127.0.0.1");
+export async function startOpenAIOAuthServer(options) {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    response.end(JSON.stringify({
+      ok: true,
+      runtimeDirectory: process.env.OPENAI_OAUTH_INTERNAL_RUNTIME_DIR ?? null,
+      codexVersion: options.codexVersion ?? null,
+      originator: options.headers?.originator ?? null,
+      userAgent: options.headers?.["user-agent"] ?? null
+    }));
+  });
+  await new Promise((resolve) => server.listen(options.port, options.host, resolve));
+  return {
+    close: () => new Promise((resolve) => server.close(resolve)),
+    host: options.host,
+    models: ["gpt-5.6-sol"],
+    port: options.port,
+    server,
+    url: `http://${options.host}:${options.port}/v1`
+  };
+}
 '@
 
     $testCodexHome = Join-Path $setupRepo "codex-home"
@@ -571,6 +590,15 @@ server.listen(port, "127.0.0.1");
     }
     Assert-Equal -Actual $statusResult.ExitCode -Expected 0 -Message "Status should report a running gateway"
     Assert-NotContains -Text $statusResult.Output -Unexpected $lifecycleGatewayConfig.bearerSecret -Message "Status must not expose the bearer"
+    $innerHealth = Invoke-TestHttp -Uri "http://127.0.0.1:$($lifecycleGatewayConfig.innerPort)/health"
+    $innerHealthJson = $innerHealth.Content | ConvertFrom-Json
+    Assert-Equal `
+        -Actual $innerHealthJson.runtimeDirectory `
+        -Expected (Join-Path $lifecycleInstallRoot "run\openai-oauth-runtime") `
+        -Message "Inner openai-oauth must use installation-scoped runtime state"
+    Assert-Equal -Actual $innerHealthJson.codexVersion -Expected "0.144.1" -Message "Inner launcher should declare a GPT-5.6-compatible Codex version"
+    Assert-Equal -Actual $innerHealthJson.originator -Expected "codex_cli_rs" -Message "Inner launcher should identify the Codex originator"
+    Assert-Contains -Text $innerHealthJson.userAgent -Expected "codex_cli_rs/0.144.1" -Message "Inner launcher should provide a versioned Codex user agent"
     Write-Output "PASS: lifecycle start and status cases"
 
     $firstStop = Invoke-InProcessScript -Path $stopScript -Parameters @{

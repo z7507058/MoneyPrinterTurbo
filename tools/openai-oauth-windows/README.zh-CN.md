@@ -6,6 +6,8 @@
 `openai-oauth` 是第三方开源项目，不是 OpenAI 官方组件。本方案固定使用
 `openai-oauth` 2.0.0，并复用当前 Windows 用户标准的 Codex 登录文件；脚本只检查
 文件是否存在并把路径交给 `openai-oauth`，不会读取、复制或输出登录内容。
+当访问令牌临近过期时，`openai-oauth` 会按 Codex 原有格式刷新同一个
+`auth.json`；这可能改变文件哈希，但不会创建或上传凭证副本。
 
 ## 一键安装
 

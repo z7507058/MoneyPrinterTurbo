@@ -8,7 +8,7 @@ $toolRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $runRoot = Join-Path $resolvedInstallRoot "run"
 $configPath = Join-Path $resolvedInstallRoot "data\gateway.json"
-$cliPath = Join-Path $resolvedInstallRoot "node_modules\openai-oauth\dist\cli.js"
+$innerLauncherPath = Join-Path $toolRoot "inner.mjs"
 $gatewayPath = Join-Path $toolRoot "gateway.mjs"
 
 function Test-CommandContains {
@@ -39,7 +39,7 @@ $definitions = @(
     [pscustomobject]@{
         Name = "inner"
         PidPath = (Join-Path $runRoot "inner.pid")
-        RequiredFragments = @($cliPath, "--oauth-file")
+        RequiredFragments = @($innerLauncherPath, $resolvedInstallRoot, "--auth-file")
     }
 )
 

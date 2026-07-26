@@ -8,7 +8,7 @@ $toolRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $configPath = Join-Path $resolvedInstallRoot "data\gateway.json"
 $runRoot = Join-Path $resolvedInstallRoot "run"
-$cliPath = Join-Path $resolvedInstallRoot "node_modules\openai-oauth\dist\cli.js"
+$innerLauncherPath = Join-Path $toolRoot "inner.mjs"
 $gatewayPath = Join-Path $toolRoot "gateway.mjs"
 
 function Test-OwnedProcess {
@@ -48,7 +48,7 @@ $outerRunning = Test-OwnedProcess `
     -RequiredFragments @($gatewayPath, $configPath)
 $innerRunning = Test-OwnedProcess `
     -PidPath (Join-Path $runRoot "inner.pid") `
-    -RequiredFragments @($cliPath, "--oauth-file")
+    -RequiredFragments @($innerLauncherPath, $resolvedInstallRoot, "--auth-file")
 
 if ($env:CODEX_HOME) {
     $authPath = Join-Path ([IO.Path]::GetFullPath($env:CODEX_HOME)) "auth.json"
