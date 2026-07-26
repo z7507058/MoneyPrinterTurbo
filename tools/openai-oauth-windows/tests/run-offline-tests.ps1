@@ -8,11 +8,20 @@ $setupScript = Join-Path $ToolRoot "setup.ps1"
 $loginScript = Join-Path $ToolRoot "login.ps1"
 $configureScript = Join-Path $ToolRoot "configure-moneyprinter.ps1"
 $packageManifest = Join-Path $ToolRoot "package.json"
+$gatewayScript = Join-Path $ToolRoot "gateway.mjs"
+$startScript = Join-Path $ToolRoot "start.ps1"
+$stopScript = Join-Path $ToolRoot "stop.ps1"
+$statusScript = Join-Path $ToolRoot "status.ps1"
 
 if (-not (Test-Path -LiteralPath $scanner)) {
     throw "scan-before-publish.ps1 is missing"
 }
 foreach ($requiredFile in @($setupScript, $loginScript, $configureScript, $packageManifest)) {
+    if (-not (Test-Path -LiteralPath $requiredFile)) {
+        throw "$([IO.Path]::GetFileName($requiredFile)) is missing"
+    }
+}
+foreach ($requiredFile in @($gatewayScript, $startScript, $stopScript, $statusScript)) {
     if (-not (Test-Path -LiteralPath $requiredFile)) {
         throw "$([IO.Path]::GetFileName($requiredFile)) is missing"
     }
@@ -131,6 +140,26 @@ function Invoke-PowerShellScript {
     }
 }
 
+function Invoke-InProcessScript {
+    param(
+        [string]$Path,
+        [hashtable]$Parameters
+    )
+
+    try {
+        $output = @(& $Path @Parameters 2>&1)
+        return [pscustomobject]@{
+            ExitCode = 0
+            Output = ($output -join [Environment]::NewLine)
+        }
+    } catch {
+        return [pscustomobject]@{
+            ExitCode = 1
+            Output = $_.Exception.Message
+        }
+    }
+}
+
 function New-OccupiedPortCase {
     for ($candidate = 28000; $candidate -lt 45000; $candidate += 2) {
         $first = $null
@@ -158,8 +187,113 @@ function New-OccupiedPortCase {
     throw "Unable to reserve a consecutive loopback port pair for tests"
 }
 
+function Get-FreeLoopbackPort {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    try {
+        $listener.Start()
+        return ([Net.IPEndPoint]$listener.LocalEndpoint).Port
+    } finally {
+        $listener.Stop()
+    }
+}
+
+function Wait-HttpReady {
+    param(
+        [string]$Uri,
+        [int]$TimeoutSeconds = 10
+    )
+
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        try {
+            $response = Invoke-WebRequest -UseBasicParsing -Uri $Uri -TimeoutSec 1
+            if ([int]$response.StatusCode -eq 200) {
+                return
+            }
+        } catch {
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Timed out waiting for a loopback HTTP endpoint"
+}
+
+function Invoke-TestHttp {
+    param(
+        [string]$Uri,
+        [string]$Bearer,
+        [string]$Origin,
+        [string]$Method = "GET",
+        [string]$Body
+    )
+
+    $headers = @{}
+    if ($Bearer) {
+        $headers.Authorization = "Bearer $Bearer"
+    }
+    if ($Origin) {
+        $headers.Origin = $Origin
+    }
+    try {
+        $invokeArguments = @{
+            UseBasicParsing = $true
+            Uri = $Uri
+            Method = $Method
+            Headers = $headers
+            TimeoutSec = 5
+        }
+        if ($PSBoundParameters.ContainsKey("Body")) {
+            $invokeArguments.Body = $Body
+            $invokeArguments.ContentType = "application/json"
+        }
+        $response = Invoke-WebRequest @invokeArguments
+        return [pscustomobject]@{
+            StatusCode = [int]$response.StatusCode
+            Content = [string]$response.Content
+        }
+    } catch {
+        if (-not $_.Exception.Response) {
+            throw
+        }
+        return [pscustomobject]@{
+            StatusCode = [int]$_.Exception.Response.StatusCode
+            Content = ""
+        }
+    }
+}
+
+function Invoke-OversizedDeclaredRequest {
+    param(
+        [int]$Port,
+        [string]$Bearer,
+        [int]$DeclaredLength
+    )
+
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+        $client.Connect([Net.IPAddress]::Loopback, $Port)
+        $stream = $client.GetStream()
+        $request = "POST /v1/oversized HTTP/1.1`r`nHost: 127.0.0.1:$Port`r`nAuthorization: Bearer $Bearer`r`nContent-Length: $DeclaredLength`r`nConnection: close`r`n`r`n"
+        $bytes = [Text.Encoding]::ASCII.GetBytes($request)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII)
+        $statusLine = $reader.ReadLine()
+        if ($statusLine -notmatch '^HTTP/1\.[01]\s+(\d{3})') {
+            throw "Gateway returned an invalid HTTP status line"
+        }
+        return [int]$Matches[1]
+    } finally {
+        $client.Dispose()
+    }
+}
+
 $repositories = [Collections.Generic.List[string]]::new()
 $occupiedPortCase = $null
+$fakeInnerProcess = $null
+$gatewayProcess = $null
+$unrelatedProcess = $null
+$lifecycleInstallRoot = $null
+$oldCodexHome = $env:CODEX_HOME
 
 try {
     $safeRepo = New-TestRepository -Name "safe"
@@ -188,6 +322,7 @@ try {
     Assert-Equal -Actual $token.ExitCode -Expected 1 -Message "Tracked token pattern should fail"
     Assert-Contains -Text $token.Output -Expected "token-pattern" -Message "Tracked token should name its rule"
     Assert-NotContains -Text $token.Output -Unexpected $fakeToken -Message "Scanner must not echo token material"
+    Write-Output "PASS: public repository scan cases"
 
     $manifest = Get-Content -LiteralPath $packageManifest -Raw | ConvertFrom-Json
     Assert-Equal -Actual $manifest.dependencies."openai-oauth" -Expected "2.0.0" -Message "openai-oauth must be exactly pinned"
@@ -268,9 +403,164 @@ try {
     Assert-True -Condition ($invalidReasoning.ExitCode -ne 0) -Message "Invalid reasoning effort should fail"
     Assert-Equal -Actual (Get-FileHash -LiteralPath $moneyPrinterConfig -Algorithm SHA256).Hash -Expected $hashBeforeInvalidReasoning -Message "Invalid reasoning must not change config.toml"
     Assert-Equal -Actual @(Get-ChildItem -LiteralPath $moneyPrinterRoot -Filter "config.toml.backup-before-openai-oauth-*").Count -Expected $backupsBeforeInvalidReasoning -Message "Invalid reasoning must fail before creating a backup"
+    Write-Output "PASS: setup and MoneyPrinterTurbo configuration cases"
 
-    Write-Output "Offline setup and public-scan tests passed."
+    $nodeCommand = Get-Command node.exe -ErrorAction Stop
+    $gatewayTestRoot = Join-Path $setupRepo "gateway 测试"
+    New-Item -ItemType Directory -Path $gatewayTestRoot -Force | Out-Null
+    $fakeInnerScript = Join-Path $gatewayTestRoot "fake-inner.mjs"
+    Set-Content -LiteralPath $fakeInnerScript -Encoding UTF8 -Value @'
+import http from "node:http";
+const port = Number(process.argv[2]);
+const server = http.createServer((request, response) => {
+  if (request.url === "/stream") {
+    response.writeHead(200, { "content-type": "text/plain" });
+    response.write("part-1");
+    setTimeout(() => response.end("part-2"), 50);
+    return;
+  }
+  const chunks = [];
+  request.on("data", (chunk) => chunks.push(chunk));
+  request.on("end", () => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      authorization: request.headers.authorization ?? null,
+      path: request.url,
+      body: Buffer.concat(chunks).toString("utf8")
+    }));
+  });
+});
+server.listen(port, "127.0.0.1");
+'@
+
+    $innerPort = Get-FreeLoopbackPort
+    do {
+        $outerPort = Get-FreeLoopbackPort
+    } while ($outerPort -eq $innerPort)
+    $syntheticBearer = "test-" + ("B" * 48)
+    $gatewayTestConfig = [ordered]@{
+        schemaVersion = 1
+        bearerSecret = $syntheticBearer
+        publicPort = $outerPort
+        innerPort = $innerPort
+        maxBodyBytes = 1024
+        maxConcurrent = 1
+    }
+    $gatewayTestConfigPath = Join-Path $gatewayTestRoot "gateway-test.json"
+    $gatewayTestConfig | ConvertTo-Json | Set-Content -LiteralPath $gatewayTestConfigPath -Encoding UTF8
+
+    $fakeInnerProcess = Start-Process -FilePath $nodeCommand.Source -ArgumentList @("`"$fakeInnerScript`"", [string]$innerPort) -WindowStyle Hidden -PassThru
+    Wait-HttpReady -Uri "http://127.0.0.1:$innerPort/ready"
+
+    $gatewayStdout = Join-Path $gatewayTestRoot "gateway.stdout.log"
+    $gatewayStderr = Join-Path $gatewayTestRoot "gateway.stderr.log"
+    $previousGatewayConfig = $env:OPENAI_OAUTH_GATEWAY_CONFIG
+    $env:OPENAI_OAUTH_GATEWAY_CONFIG = $gatewayTestConfigPath
+    try {
+        $gatewayProcess = Start-Process -FilePath $nodeCommand.Source -ArgumentList @("`"$gatewayScript`"") -WindowStyle Hidden -RedirectStandardOutput $gatewayStdout -RedirectStandardError $gatewayStderr -PassThru
+    } finally {
+        $env:OPENAI_OAUTH_GATEWAY_CONFIG = $previousGatewayConfig
+    }
+    Wait-HttpReady -Uri "http://127.0.0.1:$outerPort/health"
+
+    $publicHealth = Invoke-TestHttp -Uri "http://127.0.0.1:$outerPort/health"
+    Assert-Equal -Actual $publicHealth.StatusCode -Expected 200 -Message "Gateway health should be public"
+    Assert-Equal -Actual (Invoke-TestHttp -Uri "http://127.0.0.1:$outerPort/v1/echo").StatusCode -Expected 401 -Message "Missing bearer should be rejected"
+    Assert-Equal -Actual (Invoke-TestHttp -Uri "http://127.0.0.1:$outerPort/v1/echo" -Bearer "wrong-local-value").StatusCode -Expected 401 -Message "Wrong bearer should be rejected"
+    Assert-Equal -Actual (Invoke-TestHttp -Uri "http://127.0.0.1:$outerPort/v1/echo" -Bearer $syntheticBearer -Origin "https://evil.example").StatusCode -Expected 403 -Message "Untrusted browser origin should be rejected"
+    Assert-Equal -Actual (Invoke-OversizedDeclaredRequest -Port $outerPort -Bearer $syntheticBearer -DeclaredLength 1025) -Expected 413 -Message "Oversized declared request should be rejected"
+
+    $echoResponse = Invoke-TestHttp -Uri "http://127.0.0.1:$outerPort/v1/echo" -Bearer $syntheticBearer -Method "POST" -Body '{"message":"hello"}'
+    Assert-Equal -Actual $echoResponse.StatusCode -Expected 200 -Message "Authorized request should reach the inner server"
+    $echoJson = $echoResponse.Content | ConvertFrom-Json
+    Assert-True -Condition ($null -eq $echoJson.authorization) -Message "Outer bearer must be stripped before proxying"
+    Assert-Equal -Actual $echoJson.path -Expected "/v1/echo" -Message "Gateway should preserve the request path"
+
+    $streamResponse = Invoke-TestHttp -Uri "http://127.0.0.1:$outerPort/stream" -Bearer $syntheticBearer
+    Assert-Equal -Actual $streamResponse.StatusCode -Expected 200 -Message "Streaming request should succeed"
+    Assert-Equal -Actual $streamResponse.Content -Expected "part-1part-2" -Message "Streaming response chunks should pass through"
+    Write-Output "PASS: protected gateway admission cases"
+
+    Stop-Process -Id $gatewayProcess.Id -Force
+    $gatewayProcess.WaitForExit()
+    $gatewayProcess = $null
+    Stop-Process -Id $fakeInnerProcess.Id -Force
+    $fakeInnerProcess.WaitForExit()
+    $fakeInnerProcess = $null
+
+    $lifecycleInstallRoot = $installRoot
+    $fakeCliRoot = Join-Path $lifecycleInstallRoot "node_modules\openai-oauth\dist"
+    New-Item -ItemType Directory -Path $fakeCliRoot -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $fakeCliRoot "cli.js") -Encoding UTF8 -Value @'
+import http from "node:http";
+const portIndex = process.argv.indexOf("--port");
+const port = Number(process.argv[portIndex + 1]);
+const server = http.createServer((_request, response) => {
+  response.writeHead(200, { "content-type": "application/json" });
+  response.end('{"ok":true}');
+});
+server.listen(port, "127.0.0.1");
+'@
+
+    $testCodexHome = Join-Path $setupRepo "codex-home"
+    New-Item -ItemType Directory -Path $testCodexHome -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $testCodexHome "auth.json") -Value "{}" -Encoding UTF8
+    $env:CODEX_HOME = $testCodexHome
+
+    $startResult = Invoke-InProcessScript -Path $startScript -Parameters @{
+        InstallRoot = $lifecycleInstallRoot
+    }
+    $sanitizedStartOutput = [regex]::Replace($startResult.Output, '[A-Za-z0-9_-]{40,}', '[redacted]')
+    Assert-Equal -Actual $startResult.ExitCode -Expected 0 -Message "Lifecycle start should succeed. Output: $sanitizedStartOutput"
+    $lifecycleGatewayConfig = Get-Content -LiteralPath (Join-Path $lifecycleInstallRoot "data\gateway.json") -Raw | ConvertFrom-Json
+    Wait-HttpReady -Uri "http://127.0.0.1:$($lifecycleGatewayConfig.publicPort)/health"
+    $statusResult = Invoke-InProcessScript -Path $statusScript -Parameters @{
+        InstallRoot = $lifecycleInstallRoot
+    }
+    Assert-Equal -Actual $statusResult.ExitCode -Expected 0 -Message "Status should report a running gateway"
+    Assert-NotContains -Text $statusResult.Output -Unexpected $lifecycleGatewayConfig.bearerSecret -Message "Status must not expose the bearer"
+    Write-Output "PASS: lifecycle start and status cases"
+
+    $firstStop = Invoke-InProcessScript -Path $stopScript -Parameters @{
+        InstallRoot = $lifecycleInstallRoot
+    }
+    Assert-Equal -Actual $firstStop.ExitCode -Expected 0 -Message "First lifecycle stop should succeed"
+    $secondStop = Invoke-InProcessScript -Path $stopScript -Parameters @{
+        InstallRoot = $lifecycleInstallRoot
+    }
+    Assert-Equal -Actual $secondStop.ExitCode -Expected 0 -Message "Repeated lifecycle stop should be harmless"
+
+    $unrelatedProcess = Start-Process -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 30") -WindowStyle Hidden -PassThru
+    Set-Content -LiteralPath (Join-Path $lifecycleInstallRoot "run\outer.pid") -Value ([string]$unrelatedProcess.Id) -Encoding ASCII
+    $unrelatedStop = Invoke-InProcessScript -Path $stopScript -Parameters @{
+        InstallRoot = $lifecycleInstallRoot
+    }
+    Assert-True -Condition ($unrelatedStop.ExitCode -ne 0) -Message "Stop must reject a PID that is not owned by this installation"
+    Assert-True -Condition ($null -ne (Get-Process -Id $unrelatedProcess.Id -ErrorAction SilentlyContinue)) -Message "Rejected unrelated process must remain running"
+    Stop-Process -Id $unrelatedProcess.Id -Force
+    $unrelatedProcess.WaitForExit()
+    $unrelatedProcess = $null
+    Remove-Item -LiteralPath (Join-Path $lifecycleInstallRoot "run\outer.pid") -Force
+    Write-Output "PASS: lifecycle stop ownership cases"
+
+    Write-Output "Offline setup, gateway, lifecycle, and public-scan tests passed."
 } finally {
+    $env:CODEX_HOME = $oldCodexHome
+    if ($lifecycleInstallRoot -and (Test-Path -LiteralPath $stopScript)) {
+        try {
+            & $stopScript -InstallRoot $lifecycleInstallRoot *> $null
+        } catch {
+        }
+    }
+    if ($unrelatedProcess -and -not $unrelatedProcess.HasExited) {
+        Stop-Process -Id $unrelatedProcess.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($gatewayProcess -and -not $gatewayProcess.HasExited) {
+        Stop-Process -Id $gatewayProcess.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($fakeInnerProcess -and -not $fakeInnerProcess.HasExited) {
+        Stop-Process -Id $fakeInnerProcess.Id -Force -ErrorAction SilentlyContinue
+    }
     if ($occupiedPortCase -and $occupiedPortCase.Listener) {
         $occupiedPortCase.Listener.Stop()
     }
