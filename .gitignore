@@ -29,6 +29,16 @@ venv/
 .venv
 .worktrees/
 
+# Local-only OAuth gateway artifacts
+/tools/openai-oauth-windows/runtime/
+/tools/openai-oauth-windows/data/
+/tools/openai-oauth-windows/logs/
+/tools/openai-oauth-windows/run/
+/tools/openai-oauth-windows/node_modules/
+/tools/openai-oauth-windows/auth.json
+/tools/openai-oauth-windows/gateway.json
+/tools/openai-oauth-windows/*.zip
+
 # Debug and test files
 CLAUDE.md
 debug/

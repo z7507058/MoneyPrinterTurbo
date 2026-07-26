@@ -1,0 +1,9 @@
+{
+  "name": "moneyprinter-openai-oauth-local",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "openai-oauth": "2.0.0"
+  }
+}

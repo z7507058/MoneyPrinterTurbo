@@ -56,7 +56,7 @@ OpenAI 请求分为两种情况：
 ## 兼容性与风险控制
 
 - 旧配置默认回落到 `auto`。
-- 不读取、不复制、不修改 `C:\Users\HWM\.codex\auth.json`。
+- 不读取、不复制、不修改 `C:\Users\<user>\.codex\auth.json`。
 - 不修改 `E:\tools\openai-oauth`。
 - 不改变 API Key、Base URL、模型名称和其他提供商的配置格式。
 - 思考深度通常越高，响应时间和订阅额度消耗越大；界面帮助文字应明确这一点。

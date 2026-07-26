@@ -16,7 +16,7 @@
 - `auto` must omit `reasoning_effort` from the SDK request.
 - Manual values must be passed unchanged as `reasoning_effort`.
 - Non-OpenAI providers must retain their current request arguments.
-- Do not read, copy, or modify `C:\Users\HWM\.codex\auth.json`.
+- Do not read, copy, or modify `C:\Users\<user>\.codex\auth.json`.
 - Do not modify files under `E:\tools\openai-oauth`.
 - Do not add a dependency or refactor the generic provider field system.
 
@@ -437,7 +437,7 @@ git commit -m "feat: add OpenAI reasoning effort selector"
 **Files:**
 - Verify: `config.toml`
 - Verify: `storage/logs/`
-- Verify: `C:\Users\HWM\.codex\auth.json`
+- Verify: `C:\Users\<user>\.codex\auth.json`
 
 **Interfaces:**
 - Consumes: the complete UI-to-request configuration path.
@@ -459,7 +459,7 @@ Expected: formatting and all selected tests pass.
 Run:
 
 ```powershell
-Get-FileHash -LiteralPath 'C:\Users\HWM\.codex\auth.json' -Algorithm SHA256 | Select-Object -ExpandProperty Hash
+Get-FileHash -LiteralPath 'C:\Users\<user>\.codex\auth.json' -Algorithm SHA256 | Select-Object -ExpandProperty Hash
 ```
 
 Store only the hash for comparison; never print or read the credential content.
@@ -485,7 +485,7 @@ Then execute `app.services.llm.test_connection()` inside the MoneyPrinterTurbo v
 
 - [ ] **Step 6: Verify persistence and credential isolation**
 
-Reload `config.toml` as TOML and assert `openai_reasoning_effort` contains a valid stable value. Recompute the SHA-256 of `C:\Users\HWM\.codex\auth.json` and assert it matches Step 2.
+Reload `config.toml` as TOML and assert `openai_reasoning_effort` contains a valid stable value. Recompute the SHA-256 of `C:\Users\<user>\.codex\auth.json` and assert it matches Step 2.
 
 - [ ] **Step 7: Inspect final repository state**
 
