@@ -9,7 +9,11 @@ from openai import AzureOpenAI, OpenAI
 from openai.types.chat import ChatCompletion
 
 from app.config import config
-from app.models.llm_provider import DEFAULT_LLM_PROVIDER_ID, get_llm_provider
+from app.models.llm_provider import (
+    DEFAULT_LLM_PROVIDER_ID,
+    get_llm_provider,
+    normalize_openai_reasoning_effort,
+)
 
 _max_retries = 5
 MIN_SCRIPT_PARAGRAPH_NUMBER = 1
@@ -135,6 +139,19 @@ def _extract_qwen_generation_text(response) -> str:
 
     text = _get_response_field(output, "text") if output else None
     return _normalize_text_response(text, "qwen")
+
+
+def _get_openai_reasoning_effort_kwargs(llm_provider: str) -> dict[str, str]:
+    """只为 OpenAI 的手动深度选择生成可选请求参数。"""
+    if llm_provider != "openai":
+        return {}
+
+    effort = normalize_openai_reasoning_effort(
+        config.app.get("openai_reasoning_effort", "auto")
+    )
+    if effort == "auto":
+        return {}
+    return {"reasoning_effort": effort}
 
 
 def _generate_response(prompt: str) -> str:
@@ -379,9 +396,12 @@ def _generate_response(prompt: str) -> str:
             base_url=base_url,
         )
 
-        response = client.chat.completions.create(
-            model=model_name, messages=[{"role": "user", "content": prompt}]
-        )
+        request_kwargs = {
+            "model": model_name,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        request_kwargs.update(_get_openai_reasoning_effort_kwargs(llm_provider))
+        response = client.chat.completions.create(**request_kwargs)
         if response:
             if isinstance(response, ChatCompletion):
                 return _extract_chat_completion_text(response, llm_provider)

@@ -224,6 +224,20 @@ class TestLiteLLMProvider(unittest.TestCase):
         config.app.clear()
         config.app.update(self.original_app_config)
 
+    def _fake_openai_completion(self):
+        class FakeCompletions:
+            def create(self, **kwargs):
+                self.kwargs = kwargs
+                message = types.SimpleNamespace(content="hello")
+                choice = types.SimpleNamespace(message=message)
+                return types.SimpleNamespace(choices=[choice])
+
+        fake_completions = FakeCompletions()
+        fake_client = types.SimpleNamespace(
+            chat=types.SimpleNamespace(completions=fake_completions)
+        )
+        return fake_completions, fake_client
+
     def test_current_default_model_names(self):
         """WebUI 与服务层必须共享同一组默认模型，避免展示值和请求值漂移。"""
         self.assertEqual(get_llm_provider("openai").default_model, "gpt-5.5")
@@ -805,6 +819,49 @@ class TestLiteLLMProvider(unittest.TestCase):
         self.assertIn("Error:", result)
         self.assertIn("api_key is not set", result)
         self.assertNotIn("litellm", result.lower())
+
+    def test_openai_manual_reasoning_effort_is_forwarded(self):
+        """手动选择的每个受支持深度都必须原样进入 OpenAI 请求。"""
+        for effort in OPENAI_REASONING_EFFORT_OPTIONS[1:]:
+            with self.subTest(effort=effort):
+                config.app["llm_provider"] = "openai"
+                config.app["openai_api_key"] = "local-proxy"
+                config.app["openai_base_url"] = "http://127.0.0.1:10531/v1"
+                config.app["openai_model_name"] = "gpt-5.6-sol"
+                config.app["openai_reasoning_effort"] = effort
+                fake_completions, fake_client = self._fake_openai_completion()
+
+                with (
+                    patch.object(llm, "OpenAI", return_value=fake_client),
+                    patch.object(llm, "ChatCompletion", types.SimpleNamespace),
+                ):
+                    result = llm._generate_response("Say hello")
+
+                self.assertEqual(
+                    fake_completions.kwargs["reasoning_effort"],
+                    effort,
+                )
+                self.assertEqual(result, "hello")
+
+    def test_openai_auto_and_invalid_reasoning_effort_are_omitted(self):
+        """自动、缺失和非法配置不能向兼容服务发送 reasoning_effort。"""
+        for effort in (None, "", "auto", "unsupported"):
+            with self.subTest(effort=effort):
+                config.app["llm_provider"] = "openai"
+                config.app["openai_api_key"] = "local-proxy"
+                config.app["openai_base_url"] = "http://127.0.0.1:10531/v1"
+                config.app["openai_model_name"] = "gpt-5.6-sol"
+                config.app["openai_reasoning_effort"] = effort
+                fake_completions, fake_client = self._fake_openai_completion()
+
+                with (
+                    patch.object(llm, "OpenAI", return_value=fake_client),
+                    patch.object(llm, "ChatCompletion", types.SimpleNamespace),
+                ):
+                    result = llm._generate_response("Say hello")
+
+                self.assertNotIn("reasoning_effort", fake_completions.kwargs)
+                self.assertEqual(result, "hello")
 
     def _use_qwen_provider(self):
         config.app["llm_provider"] = "qwen"
