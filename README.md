@@ -190,8 +190,21 @@
 
 - 不想手动安装和配置：直接使用 AI Agent 生成视频
 - Windows 用户：优先使用一键启动包，适合快速体验
+- 已订阅 ChatGPT 并使用 Codex 的 Windows 用户：可通过本地 OAuth 网关接入，无需另购 OpenAI API Key
 - macOS / Linux 用户：优先使用 `uv` 进行本地部署
 - 想要隔离运行环境：优先使用 Docker 部署
+
+### 使用 ChatGPT/Codex 订阅（Windows，可选）
+
+如果你已经订阅 ChatGPT，并在 Windows 上登录使用 Codex，可以通过本仓库提供的
+一键配置工具，将第三方开源项目 `openai-oauth` 转换为仅供本机访问的
+OpenAI 兼容接口，再连接 MoneyPrinterTurbo。该方案不需要另购 OpenAI API Key，
+支持选择模型和思考深度，并包含本机访问保护、自动备份及连接验证。
+
+> `openai-oauth` 不是 OpenAI 官方组件。工具默认只监听 `127.0.0.1`，不会把
+> Codex 登录文件、代理密钥或 MoneyPrinterTurbo 本机配置提交到仓库。
+
+[查看 Windows 一键安装、日常使用和安全说明](tools/openai-oauth-windows/README.zh-CN.md)
 
 ### 使用 AI Agent 生成视频
 
