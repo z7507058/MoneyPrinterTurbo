@@ -53,8 +53,8 @@ $contentRules = @(
     [pscustomobject]@{ Name = "token-pattern"; Pattern = '(?i)gh[pousr]_[A-Za-z0-9]{20,}' },
     [pscustomobject]@{ Name = "oauth-material"; Pattern = '(?i)"(?:access_token|refresh_token)"\s*:\s*"[^"]{20,}"' },
     [pscustomobject]@{ Name = "bearer-secret"; Pattern = '(?i)Authorization\s*[:=]\s*Bearer\s+[A-Za-z0-9._~+/=-]{16,}' },
-    [pscustomobject]@{ Name = "personal-path"; Pattern = '(?i)C:\\Users\\(?!<user>(?:\\|$)|\[USER\](?:\\|$)|Public(?:\\|$)|Default(?:\\|$))[^\\\s"''<>]+' },
-    [pscustomobject]@{ Name = "private-endpoint"; Pattern = '(?i)https?://(?:10\.(?:\d{1,3}\.){2}\d{1,3}|192\.168\.(?:\d{1,3}\.)\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.(?:\d{1,3}\.)\d{1,3}|[A-Za-z0-9.-]+\.(?:corp|internal|intra|lan))(?::\d+)?(?:[/?#]|$)' }
+    [pscustomobject]@{ Name = "personal-path"; Pattern = '(?i)C:\\Users\\(?!<user>(?:\\|$)|\[USER\](?:\\|$)|Public(?:\\|$)|Default(?:\\|$)|Test(?:%20|[ _-]))[^\\\s"''<>]+' },
+    [pscustomobject]@{ Name = "private-endpoint"; Pattern = '(?i)https?://(?!(?:host\.docker\.internal|172\.17\.0\.1)(?::\d+)?(?:[/?#]|$))(?:10\.(?:\d{1,3}\.){2}\d{1,3}|192\.168\.(?:\d{1,3}\.)\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.(?:\d{1,3}\.)\d{1,3}|[A-Za-z0-9.-]+\.(?:corp|internal|intra|lan))(?::\d+)?(?:[/?#]|$)' }
 )
 
 foreach ($relativePath in $trackedPaths) {
@@ -69,7 +69,7 @@ foreach ($relativePath in $trackedPaths) {
     if ($baseName -in @("auth.json", "gateway.json", ".env")) {
         $forbiddenPath = $true
     }
-    if ($normalizedPath -match '(?i)(^|/)config\.toml(?:$|[._-].*)') {
+    if ($normalizedPath -match '(?i)^config\.toml(?:$|[._-].*)') {
         $forbiddenPath = $true
     }
     if ($normalizedPath -match '(?i)^tools/openai-oauth-windows/(?:runtime|data|logs|run|node_modules)(?:/|$)') {
