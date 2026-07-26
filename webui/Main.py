@@ -31,7 +31,9 @@ from app.models import const
 from app.models.llm_provider import (
     DEFAULT_LLM_PROVIDER_ID,
     LLM_PROVIDER_REGISTRY,
+    OPENAI_REASONING_EFFORT_OPTIONS,
     get_llm_provider,
+    normalize_openai_reasoning_effort,
     normalize_provider_override,
 )
 from app.models.schema import (
@@ -1960,6 +1962,33 @@ def _render_settings_dialog():
                     value=llm_model_name,
                     key=f"{llm_provider}_model_name_input",
                 )
+
+            if llm_provider == "openai":
+                reasoning_effort_labels = {
+                    "auto": tr("Reasoning Effort Auto"),
+                    "low": tr("Reasoning Effort Low"),
+                    "medium": tr("Reasoning Effort Medium"),
+                    "high": tr("Reasoning Effort High"),
+                    "xhigh": tr("Reasoning Effort XHigh"),
+                    "max": tr("Reasoning Effort Max"),
+                    "ultra": tr("Reasoning Effort Ultra"),
+                }
+                saved_reasoning_effort = normalize_openai_reasoning_effort(
+                    config.app.get("openai_reasoning_effort", "auto")
+                )
+                with llm_form_panel:
+                    selected_reasoning_effort = stable_selectbox(
+                        tr("Reasoning Effort"),
+                        options=OPENAI_REASONING_EFFORT_OPTIONS,
+                        default_value=saved_reasoning_effort,
+                        key="openai_reasoning_effort_select",
+                        format_func=lambda value: reasoning_effort_labels[value],
+                        help=tr("Reasoning Effort Help"),
+                    )
+                config.app["openai_reasoning_effort"] = (
+                    normalize_openai_reasoning_effort(selected_reasoning_effort)
+                )
+
             # 输入框展示 Registry 默认值，但配置只保存真实的用户覆盖值。
             # 这样默认模型、Base URL 更新后，未自定义的用户能够自动跟随。
             config.app[llm_provider_spec.config_key("api_key")] = st_llm_api_key
