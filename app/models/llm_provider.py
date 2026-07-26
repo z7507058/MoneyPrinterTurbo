@@ -3,6 +3,24 @@ from dataclasses import dataclass
 
 DEFAULT_LLM_PROVIDER_ID = "moonshot"
 
+OPENAI_REASONING_EFFORT_OPTIONS = (
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+)
+
+
+def normalize_openai_reasoning_effort(value: object) -> str:
+    """将 OpenAI 思考深度限制为 WebUI 和请求层共享的稳定配置值。"""
+    normalized = str(value or "").strip().lower()
+    if normalized not in OPENAI_REASONING_EFFORT_OPTIONS:
+        return "auto"
+    return normalized
+
 
 @dataclass(frozen=True, slots=True)
 class LLMProviderField:

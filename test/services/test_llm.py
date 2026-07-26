@@ -17,7 +17,9 @@ from app.models.llm_provider import (
     DEFAULT_LLM_PROVIDER_ID,
     LLM_PROVIDER_REGISTRY,
     LLM_PROVIDERS,
+    OPENAI_REASONING_EFFORT_OPTIONS,
     get_llm_provider,
+    normalize_openai_reasoning_effort,
     normalize_provider_override,
 )
 from app.models.schema import VideoScriptRequest, VideoSocialMetadataRequest
@@ -241,6 +243,22 @@ class TestLiteLLMProvider(unittest.TestCase):
         )
         self.assertTrue(pollinations.requires_api_key)
         self.assertEqual(pollinations.adapter, "openai_compatible")
+
+    def test_openai_reasoning_effort_options_are_stable(self):
+        """配置值必须保持稳定，避免升级后把已保存的下拉选项映射到其它深度。"""
+        self.assertEqual(
+            OPENAI_REASONING_EFFORT_OPTIONS,
+            ("auto", "low", "medium", "high", "xhigh", "max", "ultra"),
+        )
+
+    def test_openai_reasoning_effort_normalization_is_fail_closed(self):
+        """缺失或未知值必须回落自动模式，不能把任意字符串传给模型服务。"""
+        for value in (None, "", "  ", "unexpected", 123):
+            with self.subTest(value=value):
+                self.assertEqual(normalize_openai_reasoning_effort(value), "auto")
+
+        self.assertEqual(normalize_openai_reasoning_effort(" HIGH "), "high")
+        self.assertEqual(normalize_openai_reasoning_effort("ultra"), "ultra")
 
     def test_provider_defaults_are_not_persisted_as_user_overrides(self):
         """默认值只用于运行和展示，只有不同值才应写入用户配置。"""

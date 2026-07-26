@@ -92,6 +92,9 @@ moonshot_model_name = ""
 openai_api_key = ""
 openai_base_url = ""
 openai_model_name = ""
+# Reasoning depth: auto, low, medium, high, xhigh, max, or ultra.
+# "auto" keeps the selected model's own default.
+openai_reasoning_effort = "auto"
 
 # Google Gemini
 # API key: https://aistudio.google.com/app/apikey
