@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$ToolRoot = (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 )
 
@@ -12,6 +12,8 @@ $gatewayScript = Join-Path $ToolRoot "gateway.mjs"
 $startScript = Join-Path $ToolRoot "start.ps1"
 $stopScript = Join-Path $ToolRoot "stop.ps1"
 $statusScript = Join-Path $ToolRoot "status.ps1"
+$verifyScript = Join-Path $ToolRoot "verify.ps1"
+$chineseReadme = Join-Path $ToolRoot "README.zh-CN.md"
 
 if (-not (Test-Path -LiteralPath $scanner)) {
     throw "scan-before-publish.ps1 is missing"
@@ -22,6 +24,11 @@ foreach ($requiredFile in @($setupScript, $loginScript, $configureScript, $packa
     }
 }
 foreach ($requiredFile in @($gatewayScript, $startScript, $stopScript, $statusScript)) {
+    if (-not (Test-Path -LiteralPath $requiredFile)) {
+        throw "$([IO.Path]::GetFileName($requiredFile)) is missing"
+    }
+}
+foreach ($requiredFile in @($verifyScript, $chineseReadme)) {
     if (-not (Test-Path -LiteralPath $requiredFile)) {
         throw "$([IO.Path]::GetFileName($requiredFile)) is missing"
     }
@@ -422,6 +429,16 @@ const server = http.createServer((request, response) => {
   const chunks = [];
   request.on("data", (chunk) => chunks.push(chunk));
   request.on("end", () => {
+    if (request.url === "/v1/models") {
+      response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      response.end('{"data":[{"id":"gpt-5.6-sol"}]}');
+      return;
+    }
+    if (request.url === "/v1/chat/completions") {
+      response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      response.end('{"choices":[{"message":{"content":"思考深度连接成功"}}]}');
+      return;
+    }
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({
       authorization: request.headers.authorization ?? null,
@@ -446,7 +463,9 @@ server.listen(port, "127.0.0.1");
         maxBodyBytes = 1024
         maxConcurrent = 1
     }
-    $gatewayTestConfigPath = Join-Path $gatewayTestRoot "gateway-test.json"
+    $gatewayTestDataRoot = Join-Path $gatewayTestRoot "data"
+    New-Item -ItemType Directory -Path $gatewayTestDataRoot -Force | Out-Null
+    $gatewayTestConfigPath = Join-Path $gatewayTestDataRoot "gateway.json"
     $gatewayTestConfig | ConvertTo-Json | Set-Content -LiteralPath $gatewayTestConfigPath -Encoding UTF8
 
     $fakeInnerProcess = Start-Process -FilePath $nodeCommand.Source -ArgumentList @("`"$fakeInnerScript`"", [string]$innerPort) -WindowStyle Hidden -PassThru
@@ -480,6 +499,39 @@ server.listen(port, "127.0.0.1");
     Assert-Equal -Actual $streamResponse.StatusCode -Expected 200 -Message "Streaming request should succeed"
     Assert-Equal -Actual $streamResponse.Content -Expected "part-1part-2" -Message "Streaming response chunks should pass through"
     Write-Output "PASS: protected gateway admission cases"
+
+    $verifyResult = Invoke-PowerShellScript -Path $verifyScript -Arguments @(
+        "-InstallRoot", $gatewayTestRoot,
+        "-Online",
+        "-ChineseResponse"
+    )
+    $sanitizedVerifyOutput = [regex]::Replace($verifyResult.Output, '[A-Za-z0-9_-]{40,}', '[redacted]')
+    Assert-Equal -Actual $verifyResult.ExitCode -Expected 0 -Message "Complete gateway verification should succeed. Output: $sanitizedVerifyOutput"
+    Assert-NotContains -Text $verifyResult.Output -Unexpected $syntheticBearer -Message "Verification output must not expose the bearer"
+    $verifyJson = $verifyResult.Output | ConvertFrom-Json
+    foreach ($propertyName in @("Health", "MissingBearer", "WrongBearer", "UntrustedOrigin", "OversizedBody", "Models", "ChineseResponse")) {
+        Assert-Equal -Actual $verifyJson.$propertyName -Expected "passed" -Message "Verification result '$propertyName' should pass"
+    }
+    Assert-True -Condition ([bool]$verifyJson.Passed) -Message "Complete verification should report Passed"
+
+    $failedVerifyRoot = Join-Path $setupRepo "failed verify"
+    $failedVerifyDataRoot = Join-Path $failedVerifyRoot "data"
+    New-Item -ItemType Directory -Path $failedVerifyDataRoot -Force | Out-Null
+    $failedVerifyConfig = [ordered]@{
+        schemaVersion = 1
+        bearerSecret = ("failed-" + ("C" * 48))
+        publicPort = Get-FreeLoopbackPort
+        innerPort = Get-FreeLoopbackPort
+        maxBodyBytes = 1024
+        maxConcurrent = 1
+    }
+    $failedVerifyConfig | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $failedVerifyDataRoot "gateway.json") -Encoding UTF8
+    $failedVerifyResult = Invoke-PowerShellScript -Path $verifyScript -Arguments @("-InstallRoot", $failedVerifyRoot)
+    Assert-True -Condition ($failedVerifyResult.ExitCode -ne 0) -Message "Unavailable gateway verification should fail"
+    $failedVerifyJson = $failedVerifyResult.Output | ConvertFrom-Json
+    Assert-Equal -Actual $failedVerifyJson.Health -Expected "failed" -Message "Unavailable gateway should map health to failed"
+    Assert-True -Condition (-not [bool]$failedVerifyJson.Passed) -Message "Failed verification should report Passed=false"
+    Write-Output "PASS: sanitized verification result cases"
 
     Stop-Process -Id $gatewayProcess.Id -Force
     $gatewayProcess.WaitForExit()

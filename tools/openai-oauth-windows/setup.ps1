@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$MoneyPrinterRoot,
 
@@ -23,7 +23,9 @@ param(
 
     [switch]$SkipLogin,
 
-    [switch]$SkipStart
+    [switch]$SkipStart,
+
+    [switch]$SkipOnlineVerification
 )
 
 $ErrorActionPreference = "Stop"
@@ -233,30 +235,41 @@ if ($LASTEXITCODE -ne 0) {
 
 if (-not $SkipLogin) {
     & (Join-Path $toolRoot "login.ps1") -InstallRoot $resolvedInstallRoot
-    if ($LASTEXITCODE -ne 0) {
-        throw "OAuth login setup failed."
-    }
 }
 
-& (Join-Path $toolRoot "configure-moneyprinter.ps1") `
-    -MoneyPrinterRoot $resolvedMoneyPrinterRoot `
-    -InstallRoot $resolvedInstallRoot `
-    -Model $Model `
-    -ReasoningEffort $ReasoningEffort `
-    -PythonPath $PythonPath
-if ($LASTEXITCODE -ne 0) {
-    throw "MoneyPrinterTurbo configuration failed."
-}
+$startedBySetup = $false
+try {
+    if (-not $SkipStart) {
+        & (Join-Path $toolRoot "start.ps1") -InstallRoot $resolvedInstallRoot
+        $startedBySetup = $true
 
-if (-not $SkipStart) {
-    $startScript = Join-Path $toolRoot "start.ps1"
-    if (-not (Test-Path -LiteralPath $startScript -PathType Leaf)) {
-        throw "start.ps1 is not available yet."
+        $verifyScript = Join-Path $toolRoot "verify.ps1"
+        & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass -File $verifyScript -InstallRoot $resolvedInstallRoot | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Local gateway admission verification failed."
+        }
+        if (-not $SkipOnlineVerification) {
+            & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass -File $verifyScript -InstallRoot $resolvedInstallRoot -Online -ChineseResponse | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Online model and Chinese response verification failed."
+            }
+        }
     }
-    & $startScript -InstallRoot $resolvedInstallRoot
-    if ($LASTEXITCODE -ne 0) {
-        throw "Starting the local gateway failed."
+
+    & (Join-Path $toolRoot "configure-moneyprinter.ps1") `
+        -MoneyPrinterRoot $resolvedMoneyPrinterRoot `
+        -InstallRoot $resolvedInstallRoot `
+        -Model $Model `
+        -ReasoningEffort $ReasoningEffort `
+        -PythonPath $PythonPath
+} catch {
+    if ($startedBySetup) {
+        try {
+            & (Join-Path $toolRoot "stop.ps1") -InstallRoot $resolvedInstallRoot | Out-Null
+        } catch {
+        }
     }
+    throw
 }
 
 Write-Output "Company OAuth setup is ready on loopback port $([int]$gatewayConfig.publicPort)."
